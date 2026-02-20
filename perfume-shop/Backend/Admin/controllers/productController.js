@@ -1,78 +1,38 @@
 const Product = require('../models/Product');
 
-// @desc    Get all products
-// @route   GET /api/admin/products
-// @access  Private (Admin)
 exports.getAllProducts = async (req, res) => {
   try {
-    const {
-      page = 1,
-      limit = 10,
-      search = '',
-      category = '',
-      status = '',
-      sortBy = 'createdAt',
-      sortOrder = 'desc'
-    } = req.query;
+    const products = await Product.find().sort({ createdAt: -1 });
 
-    // Build query
-    const query = {};
-
-    // Search by name or description
-    if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } }
-      ];
-    }
-
-    // Filter by category
-    if (category) {
-      query.category = category;
-    }
-
-    // Filter by status
-    if (status) {
-      query.status = status;
-    }
-
-    // Calculate pagination
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-
-    // Sort options
-    const sortOptions = {};
-    sortOptions[sortBy] = sortOrder === 'asc' ? 1 : -1;
-
-    // Execute query with pagination
-    const products = await Product.find(query)
-      .sort(sortOptions)
-      .limit(parseInt(limit))
-      .skip(skip);
-
-    // Get total count for pagination
-    const total = await Product.countDocuments(query);
+    const updatedProducts = products.map(product => ({
+      ...product._doc,
+      mainImage: product.mainImage
+        ? `${req.protocol}://${req.get("host")}/uploads/${product.mainImage}`
+        : null,
+      subImages: product.subImages?.map(img =>
+        `${req.protocol}://${req.get("host")}/uploads/${img}`
+      )
+    }));
 
     res.status(200).json({
+      status:"success",
       success: true,
-      count: products.length,
-      total,
-      totalPages: Math.ceil(total / parseInt(limit)),
-      currentPage: parseInt(page),
-      data: products
+      count: updatedProducts.length,
+      data: updatedProducts
     });
+
   } catch (error) {
-    console.error('Error in getAllProducts:', error);
+    console.error("Error fetching products:", error);
+
     res.status(500).json({
       success: false,
-      message: 'Server Error',
+      message: "Server Error",
       error: error.message
     });
   }
 };
 
-// @desc    Get single product by ID
-// @route   GET /api/admin/products/:id
-// @access  Private (Admin)
+
 exports.getProductById = async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
@@ -110,79 +70,76 @@ exports.getProductById = async (req, res) => {
 
 exports.createProduct = async (req, res) => {
   try {
+    const data = req.body.data ? JSON.parse(req.body.data) : req.body;
+    const files = req.files || [];
+
+    // Extract fields
     const {
       name,
-      description,
+      sku,
       category,
       actualPrice,
       discount,
+      finalPrice,
       stock,
-      mainImage,
-      subImages,
-      featured,
-      bestseller
-    } = req.body;
+      volume,
+      description
+    } = data;
+
+    // Get images
+    const mainImageFile = files.find(file => file.fieldname === "mainImage");
+    const subImagesFiles = files
+      .filter(file => file.fieldname === "subImages")
+      .map(file => file.filename);
 
     // Validation
-    if (!name || !description || !category || !actualPrice || !mainImage) {
+    if (!name || !description || !category || !actualPrice || !mainImageFile) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide all required fields: name, description, category, actualPrice, mainImage'
+        message: "Required fields missing"
       });
     }
-
-    // Calculate final price
-    const discountValue = discount || 0;
-    const discountAmount = (actualPrice * discountValue) / 100;
-    const finalPrice = actualPrice - discountAmount;
 
     // Create product
     const product = await Product.create({
       name,
-      description,
+      sku,
       category: category.toLowerCase(),
-      actualPrice: parseFloat(actualPrice),
-      discount: parseFloat(discountValue),
-      finalPrice,
-      stock: parseInt(stock) || 0,
-      mainImage,
-      subImages: subImages || [],
-      featured: featured === true || featured === 'true',
-      bestseller: bestseller === true || bestseller === 'true',
-      status: parseInt(stock) > 0 ? 'active' : 'out-of-stock'
+      actualPrice: Number(actualPrice),
+      discount: Number(discount) || 0,
+      finalPrice: Number(finalPrice),
+      stock: Number(stock) || 0,
+      volume,
+      description,
+      mainImage: mainImageFile.filename,
+      subImages: subImagesFiles,
+      status: Number(stock) > 0 ? "active" : "out-of-stock"
     });
 
     res.status(201).json({
+      status:"success",
       success: true,
-      message: 'Product created successfully',
+      message: "Product created successfully",
       data: product
     });
+
   } catch (error) {
-    console.error('Error in createProduct:', error);
-
-    // Handle validation errors
-    if (error.name === 'ValidationError') {
-      const messages = Object.values(error.errors).map(err => err.message);
-      return res.status(400).json({
-        success: false,
-        message: 'Validation Error',
-        errors: messages
-      });
-    }
-
+    console.error("Error:", error);
     res.status(500).json({
       success: false,
-      message: 'Server Error',
+      message: "Server error",
       error: error.message
     });
   }
 };
-
 // @desc    Update product
 // @route   PUT /api/admin/products/:id
 // @access  Private (Admin)
 exports.updateProduct = async (req, res) => {
   try {
+    const fs = require('fs');
+    const path = require('path');
+    
     let product = await Product.findById(req.params.id);
 
     if (!product) {
@@ -192,12 +149,55 @@ exports.updateProduct = async (req, res) => {
       });
     }
 
-    // Update fields
-    const updateData = { ...req.body };
+    // Check if this is a FormData request (with files) or regular JSON
+    let updateData = {};
+    const files = req.files || [];
+    
+    if (req.body.data) {
+      // FormData request with files
+      try {
+        const data = JSON.parse(req.body.data);
+        updateData = { ...data };
+      } catch (parseError) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid data format',
+          error: parseError.message
+        });
+      }
+    } else {
+      // Regular JSON request (no files)
+      updateData = { ...req.body };
+    }
 
-    // If stock is updated, update status
-    if (updateData.stock !== undefined) {
-      updateData.status = parseInt(updateData.stock) > 0 ? 'active' : 'out-of-stock';
+    // Handle main image update
+    const mainImageFile = files.find(file => file.fieldname === "mainImage");
+    if (mainImageFile) {
+      // Delete old main image if exists
+      if (product.mainImage) {
+        const oldImagePath = path.join(__dirname, '../../uploads', product.mainImage);
+        if (fs.existsSync(oldImagePath)) {
+          fs.unlinkSync(oldImagePath);
+          console.log('Deleted old main image:', product.mainImage);
+        }
+      }
+      updateData.mainImage = mainImageFile.filename;
+    }
+
+    // Handle sub images update
+    const subImagesFiles = files.filter(file => file.fieldname === "subImages");
+    if (subImagesFiles.length > 0) {
+      // Delete old sub images if exists
+      if (product.subImages && product.subImages.length > 0) {
+        product.subImages.forEach(img => {
+          const oldImagePath = path.join(__dirname, '../../uploads', img);
+          if (fs.existsSync(oldImagePath)) {
+            fs.unlinkSync(oldImagePath);
+            console.log('Deleted old sub image:', img);
+          }
+        });
+      }
+      updateData.subImages = subImagesFiles.map(file => file.filename);
     }
 
     // Update product
@@ -249,6 +249,9 @@ exports.updateProduct = async (req, res) => {
 // @access  Private (Admin)
 exports.deleteProduct = async (req, res) => {
   try {
+    const fs = require('fs');
+    const path = require('path');
+    
     const product = await Product.findById(req.params.id);
 
     if (!product) {
@@ -258,11 +261,31 @@ exports.deleteProduct = async (req, res) => {
       });
     }
 
+    // Delete main image if exists
+    if (product.mainImage) {
+      const mainImagePath = path.join(__dirname, '../../uploads', product.mainImage);
+      if (fs.existsSync(mainImagePath)) {
+        fs.unlinkSync(mainImagePath);
+        console.log('Deleted main image:', product.mainImage);
+      }
+    }
+
+    // Delete all sub images if exist
+    if (product.subImages && product.subImages.length > 0) {
+      product.subImages.forEach(img => {
+        const subImagePath = path.join(__dirname, '../../uploads', img);
+        if (fs.existsSync(subImagePath)) {
+          fs.unlinkSync(subImagePath);
+          console.log('Deleted sub image:', img);
+        }
+      });
+    }
+
     await product.deleteOne();
 
     res.status(200).json({
       success: true,
-      message: 'Product deleted successfully',
+      message: 'Product and all images deleted successfully',
       data: {}
     });
   } catch (error) {

@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const upload = require('../../config/multer');
 const {
   getAllProducts,
   getProductById,
@@ -15,12 +16,12 @@ router.get('/stats', getProductStats);
 // Get all products & Create new product
 router.route('/')
   .get(getAllProducts)
-  .post(createProduct);
+  .post(upload.any(), createProduct);
 
 // Get, Update, Delete single product
 router.route('/:id')
   .get(getProductById)
-  .put(updateProduct)
+  .put(upload.any(), updateProduct)
   .delete(deleteProduct);
 
 module.exports = router;
